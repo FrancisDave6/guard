@@ -1,0 +1,55 @@
+FROM dunglas/frankenphp:1-php8.3-bookworm AS php-base
+
+RUN install-php-extensions \
+    bcmath \
+    ctype \
+    curl \
+    dom \
+    fileinfo \
+    filter \
+    mbstring \
+    pdo \
+    pdo_mysql \
+    pdo_sqlite \
+    tokenizer \
+    xml \
+    zip
+
+WORKDIR /app
+
+FROM php-base AS build
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:24-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts
+
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps
+
+COPY . .
+RUN composer dump-autoload --no-dev --optimize \
+    && npm run build \
+    && php artisan package:discover --ansi
+
+FROM php-base AS runtime
+
+COPY --from=build --chown=www-data:www-data /app /app
+COPY Caddyfile /etc/frankenphp/Caddyfile
+
+ENV APP_ENV=production \
+    APP_DEBUG=false \
+    APP_URL=http://localhost \
+    SERVER_NAME=:80 \
+    LOG_CHANNEL=stderr \
+    SESSION_DRIVER=file \
+    CACHE_STORE=file \
+    QUEUE_CONNECTION=sync \
+    FILESYSTEM_DISK=local
+
+EXPOSE 80
+
+CMD ["frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"]
